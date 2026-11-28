@@ -272,6 +272,15 @@
     if (!settings.broker || !settings.username) {
       setStatus('请先设置服务器', false); return;
     }
+
+    // A page opened via file:// is a secure context, so the browser blocks
+    // plain ws://. Fall back to the encrypted port automatically.
+    if (location.protocol === 'file:' && !settings.tls) {
+      settings.tls = true;
+      if (settings.port === 1883) settings.port = 8084;
+      save('tc_settings', settings);
+      if (typeof toast === 'function') toast('本地打开：已自动切换到加密端口 8084');
+    }
     const proto = settings.tls ? 'wss' : 'ws';
     const url = `${proto}://${settings.broker}:${settings.port}/mqtt`;
     setStatus('连接中…', false);
