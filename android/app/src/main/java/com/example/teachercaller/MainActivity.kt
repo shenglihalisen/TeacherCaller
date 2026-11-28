@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
     )
     private lateinit var settings: Settings
     private val templates = mutableListOf<String>()
-    private data class Record(val text: String, val time: String, val server: Boolean = false)
+    private data class Record(val text: String, val time: String, val server: Boolean = false, val status: String = "sent")
     private val history = mutableListOf<Record>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,8 +87,10 @@ class MainActivity : AppCompatActivity() {
         ))
         val hs = sp.getString("history", null)
         if (hs != null) hs.split("\n").forEach {
-            val parts = it.split("|", limit = 2)
-            if (parts.size == 2) history.add(Record(parts[0], parts[1]))
+            val parts = it.split("|", limit = 3)
+            if (parts.size >= 2) {
+                history.add(Record(parts[0], parts[1], false, parts.getOrNull(2) ?: "sent"))
+            }
         }
     }
 
@@ -103,7 +105,7 @@ class MainActivity : AppCompatActivity() {
             putString("topic", settings.topic)
             putString("fullTopic", settings.fullTopic)
             putString("templates", templates.joinToString("\n"))
-            putString("history", history.take(30).joinToString("\n") { "${it.text}|${it.time}" })
+            putString("history", history.take(30).joinToString("\n") { "${it.text}|${it.time}|${it.status}" })
             apply()
         }
     }
@@ -381,8 +383,37 @@ class MainActivity : AppCompatActivity() {
                 textSize = 13f; setTextColor(Color.parseColor("#1A1C1E"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val time = TextView(this).apply { text = r.time; textSize = 10f; setTextColor(Color.parseColor("#9CA3AF")) }
-            row.addView(msg); row.addView(time)
+            val right = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            }
+            val time = TextView(this).apply {
+                text = r.time; textSize = 10f; setTextColor(Color.parseColor("#9CA3AF"))
+                gravity = Gravity.END
+            }
+            right.addView(time)
+
+            val badgeText = when {
+                r.server -> null
+                r.status == "acked" -> "✓ 已送达"
+                else -> "○ 待回执"
+            }
+            if (badgeText != null) {
+                val acked = r.status == "acked"
+                val badge = TextView(this).apply {
+                    text = badgeText; textSize = 9f; typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor(if (acked) "#059669" else "#9CA3AF"))
+                    background = roundedBg(if (acked) "#D1FAE5" else "#F3F4F6", 999)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(3) }
+                }
+                right.addView(badge)
+            }
+
+            row.addView(msg); row.addView(right)
             historyBox.addView(row)
         }
     }
@@ -467,16 +498,44 @@ class MainActivity : AppCompatActivity() {
             }
             c.setCallback(object : MqttCallback {
                 override fun connectionLost(cause: Throwable?) { setStatus("连接断开", false) }
-                override fun messageArrived(topic: String?, message: MqttMessage?) {}
+                override fun messageArrived(topic: String?, message: MqttMessage?) {
+                    val payload = message?.payload?.toString(Charsets.UTF_8) ?: return
+                    if (topic != ackTopic()) return
+                    handleAck(payload)
+                }
                 override fun deliveryComplete(token: IMqttDeliveryToken?) {}
             })
             c.connect(opts)
             client = c
+            // Subscribe to receipts so this screen can show "已送达".
+            try { c.subscribe(ackTopic(), 1) } catch (_: Exception) { }
             setStatus("已连接", true)
         } catch (e: Exception) {
             setStatus("连接失败", false)
             toast("连接失败：${e.message}")
         }
+    }
+
+    // ---------- Receipts ----------
+    private fun ackTopic(): String = fullTopic() + "_ack"
+
+    private fun handleAck(payload: String) {
+        try {
+            val j = JSONObject(payload)
+            if (!j.optBoolean("ack")) return
+            val content = j.optString("content", "")
+            if (content.isBlank()) return
+            handler.post {
+                val rec = history.firstOrNull { it.text == content && it.status != "acked" }
+                    ?: return@post
+                val idx = history.indexOf(rec)
+                if (idx >= 0) {
+                    history[idx] = rec.copy(status = "acked")
+                    saveData(); renderHistory()
+                    toast("接收端已收到 ✓")
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     private fun doSend() {
@@ -497,7 +556,7 @@ class MainActivity : AppCompatActivity() {
                 val msg = MqttMessage(json.toString().toByteArray(Charsets.UTF_8)).apply { qos = 1 }
                 c.publish(fullTopic(), msg)
                 handler.post {
-                    toast("已发送 ✓")
+                    toast("已发送，等待接收端回执…")
                     val time = SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.getDefault()).format(Date())
                     history.add(0, Record(text, time))
                     saveData(); renderHistory()

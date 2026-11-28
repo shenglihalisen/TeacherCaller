@@ -78,6 +78,10 @@
     .history-item:last-child { border-bottom: none; }
     .history-item .msg { flex: 1; line-height: 1.4; }
     .history-item .time { color: var(--text-2); font-size: 11px; white-space: nowrap; }
+    .history-item .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .badge.ok { background: #d1fae5; color: #059669; }
+    .badge.wait { background: #f3f4f6; color: #9ca3af; }
     .empty { color: var(--text-2); font-size: 13px; text-align: center; padding: 20px; }
     .toast {
       position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(100px);
@@ -278,7 +282,14 @@
         clientId: 'tc_' + Math.random().toString(16).slice(2, 10),
         clean: true, reconnectPeriod: 3000, connectTimeout: 10000
       });
-      client.on('connect', () => setStatus('已连接', true));
+      client.on('connect', () => {
+        setStatus('已连接', true);
+        // Listen for receipts from the receiving device(s).
+        client.subscribe(ackTopic(), { qos: 1 });
+      });
+      client.on('message', (topic, payload) => {
+        if (topic === ackTopic()) handleAck(payload);
+      });
       client.on('reconnect', () => setStatus('重连中…', false));
       client.on('offline', () => setStatus('离线', false));
       client.on('error', e => { setStatus('连接失败', false); console.error(e); });
@@ -292,14 +303,35 @@
     const payload = JSON.stringify({ content: text, speech: speech, repeat: repeat });
     client.publish(fullTopic(), payload, { qos: 1 }, err => {
       if (err) { toast('发送失败：' + err.message); return; }
-      toast('已发送 ✓');
+      toast('已发送，等待接收端回执…');
       const now = new Date();
-      history.unshift({ text, speech, repeat, time: now.toLocaleString('zh-CN', {hour12:false}) });
+      history.unshift({
+        text, speech, repeat,
+        time: now.toLocaleString('zh-CN', {hour12:false}),
+        status: 'sent'
+      });
       history = history.slice(0, 30);
       save('tc_history', history);
       renderHistory();
     });
     return true;
+  }
+
+  // ---- Receipts ----
+  function ackTopic() { return fullTopic() + '_ack'; }
+
+  function handleAck(buf) {
+    let j;
+    try { j = JSON.parse(buf.toString()); } catch { return; }
+    if (!j || !j.ack) return;
+    // Mark the most recent un-acked record with the same content.
+    const rec = history.find(h => h.text === j.content && h.status !== 'acked');
+    if (!rec) return;
+    rec.status = 'acked';
+    rec.ackedBy = j.source || '';
+    save('tc_history', history);
+    renderHistory();
+    toast('接收端已收到 ✓');
   }
 
   $('sendBtn').onclick = () => {
@@ -350,7 +382,15 @@
     history.forEach(h => {
       const d = document.createElement('div'); d.className = 'history-item';
       const src = h.server ? '<span style="color:var(--accent);font-size:10px">☁ </span>' : '';
-      d.innerHTML = `<div class="msg">${src}${escapeHtml(h.text)}</div><div class="time">${escapeHtml(h.time)}</div>`;
+      let badge = '';
+      if (h.status === 'acked') {
+        const who = h.ackedBy ? ` ${escapeHtml(h.ackedBy)}` : '';
+        badge = `<div class="badge ok">✓ 已送达${who}</div>`;
+      } else if (h.status === 'sent') {
+        badge = `<div class="badge wait">○ 待回执</div>`;
+      }
+      d.innerHTML = `<div class="msg">${src}${escapeHtml(h.text)}</div>` +
+        `<div class="meta"><div class="time">${escapeHtml(h.time)}</div>${badge}</div>`;
       box.appendChild(d);
     });
   }
