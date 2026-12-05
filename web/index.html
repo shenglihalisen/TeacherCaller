@@ -98,6 +98,16 @@
     details summary::before { content: '⚙'; font-size: 16px; }
     details[open] summary { margin-bottom: 16px; }
     .hint { font-size: 11px; color: var(--text-2); margin-top: 6px; line-height: 1.4; }
+    .env-hint {
+      background: #fffbeb; border: 1px solid #fcd34d; color: #92400e;
+      border-radius: 10px; padding: 10px 12px; font-size: 12px;
+      line-height: 1.6; margin-bottom: 12px;
+    }
+    .env-hint b { font-weight: 700; }
+    .env-hint code {
+      background: #fef3c7; padding: 1px 5px; border-radius: 4px;
+      font-size: 11px; word-break: break-all;
+    }
   </style>
 </head>
 <body>
@@ -106,6 +116,9 @@
   <h1>📢 教师喊人</h1>
   <div class="status" id="status">未连接</div>
 </div>
+
+<!-- Environment warning: shown when the current browser blocks file:// MQTT -->
+<div class="env-hint" id="envHint" hidden></div>
 
 <!-- 发送卡片 -->
 <div class="card">
@@ -301,7 +314,19 @@
       });
       client.on('reconnect', () => setStatus('重连中…', false));
       client.on('offline', () => setStatus('离线', false));
-      client.on('error', e => { setStatus('连接失败', false); console.error(e); });
+      client.on('error', e => {
+        const msg = (e && e.message) ? e.message : String(e);
+        console.error('[mqtt]', e);
+        setStatus('连接失败', false);
+
+        if (/certificate|ssl|tls|self.signed/i.test(msg)) {
+          toast('证书校验失败：' + msg);
+        } else if (/timeout|timed out|ECONNREFUSED|ECONNRESET|network/i.test(msg)) {
+          toast(`连不上 ${settings.broker}:${settings.port}，检查网络或端口`);
+        } else {
+          toast('连接失败：' + msg);
+        }
+      });
     } catch (e) {
       setStatus('连接失败', false); toast('连接失败：' + e.message);
     }
@@ -465,7 +490,49 @@
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
 
+  // ---- Environment checks ----
+  // Safari refuses network access from file:// pages, so local MQTT cannot work
+  // there. Chromium-based browsers allow it over the encrypted port.
+  function detectEnv() {
+    const ua = navigator.userAgent || '';
+    return {
+      isFile: location.protocol === 'file:',
+      isSafari: /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(ua)
+    };
+  }
+
+  function showEnvHint(html) {
+    const el = $('envHint');
+    if (!el) return;
+    if (!html) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = html;
+  }
+
+  function checkEnvironment() {
+    const env = detectEnv();
+    if (!env.isFile) { showEnvHint(''); return env; }
+
+    if (env.isSafari) {
+      // Decode the path: browsers percent-encode non-ASCII folder names.
+      let dir = '.';
+      try {
+        dir = decodeURIComponent(location.pathname.replace(/\/[^/]*$/, '')) || '.';
+      } catch { }
+      showEnvHint(
+        '<b>当前是 Safari，本地打开无法连接 MQTT。</b><br>' +
+        'Safari 禁止 file:// 页面发起网络连接，这是浏览器层面的限制，改代码绕不过去。<br>' +
+        '任选一种解决办法：<br>' +
+        '1. 用 <b>Chrome</b> 或 <b>Edge</b> 打开这个文件（最省事，打开即用）<br>' +
+        '2. 打开「终端」，执行 <code>cd "' + dir + '" && python3 -m http.server 8765</code>' +
+        '，然后浏览器访问 <code>http://localhost:8765/index.html</code>'
+      );
+    }
+    return env;
+  }
+
   // ---- Init ----
+  checkEnvironment();
   fillSettings();
   renderTemplates();
   renderHistory();

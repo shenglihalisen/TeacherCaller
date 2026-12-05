@@ -64,6 +64,26 @@ class MainActivity : AppCompatActivity() {
         else setStatus("请先设置服务器", false)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Coming back from background: the socket is often dead, re-establish it.
+        val c = client
+        if (settings.broker.isNotBlank() && settings.username.isNotBlank() &&
+            (c == null || !c.isConnected)) {
+            connect()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        val c = client
+        client = null
+        Thread {
+            try { c?.disconnect() } catch (_: Exception) { }
+            try { c?.close() } catch (_: Exception) { }
+        }.start()
+    }
+
     // ---------- Persistence ----------
     private fun loadData() {
         val sp = getSharedPreferences("tc", Context.MODE_PRIVATE)
@@ -482,38 +502,58 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connect() {
-        try {
-            client?.close(); client = null
-            if (settings.broker.isBlank() || settings.username.isBlank()) return
-            val proto = if (settings.tls) "wss" else "ws"
-            val url = "$proto://${settings.broker}:${settings.port}/mqtt"
-            setStatus("连接中…", false)
-            val c = MqttClient(url, "tc_${System.currentTimeMillis()}", MemoryPersistence())
-            val opts = MqttConnectOptions().apply {
-                userName = settings.username
-                password = settings.password.toCharArray()
-                isCleanSession = true
-                connectionTimeout = 10
-                keepAliveInterval = 30
-            }
-            c.setCallback(object : MqttCallback {
-                override fun connectionLost(cause: Throwable?) { setStatus("连接断开", false) }
-                override fun messageArrived(topic: String?, message: MqttMessage?) {
-                    val payload = message?.payload?.toString(Charsets.UTF_8) ?: return
-                    if (topic != ackTopic()) return
-                    handleAck(payload)
+        if (settings.broker.isBlank() || settings.username.isBlank()) return
+        setStatus("连接中…", false)
+
+        // Networking must not run on the main thread: Android throws
+        // NetworkOnMainThreadException and the connection never completes.
+        Thread {
+            try {
+                try { client?.close() } catch (_: Exception) { }
+                client = null
+
+                val proto = if (settings.tls) "wss" else "ws"
+                val url = "$proto://${settings.broker}:${settings.port}/mqtt"
+                val c = MqttClient(url, "tc_${System.currentTimeMillis()}", MemoryPersistence())
+
+                val opts = MqttConnectOptions().apply {
+                    userName = settings.username
+                    password = settings.password.toCharArray()
+                    isCleanSession = true
+                    connectionTimeout = 12
+                    keepAliveInterval = 30
+                    isAutomaticReconnect = false
                 }
-                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
-            })
-            c.connect(opts)
-            client = c
-            // Subscribe to receipts so this screen can show "已送达".
-            try { c.subscribe(ackTopic(), 1) } catch (_: Exception) { }
-            setStatus("已连接", true)
-        } catch (e: Exception) {
-            setStatus("连接失败", false)
-            toast("连接失败：${e.message}")
-        }
+
+                c.setCallback(object : MqttCallback {
+                    override fun connectionLost(cause: Throwable?) {
+                        handler.post { setStatus("连接断开", false) }
+                    }
+
+                    override fun messageArrived(topic: String?, message: MqttMessage?) {
+                        val payload = message?.payload?.toString(Charsets.UTF_8) ?: return
+                        if (topic != ackTopic()) return
+                        handleAck(payload)
+                    }
+
+                    override fun deliveryComplete(token: IMqttDeliveryToken?) {}
+                })
+
+                c.connect(opts)
+                client = c
+
+                // Subscribe to receipts so this screen can show "已送达".
+                try { c.subscribe(ackTopic(), 1) } catch (_: Exception) { }
+
+                handler.post { setStatus("已连接", true) }
+            } catch (e: Exception) {
+                val detail = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                handler.post {
+                    setStatus("连接失败", false)
+                    toast("连接失败：$detail")
+                }
+            }
+        }.start()
     }
 
     // ---------- Receipts ----------
@@ -547,7 +587,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun publish(text: String, speech: Boolean, repeat: Int) {
         val c = client
-        if (c == null || !c.isConnected) { toast("未连接到服务器"); return }
+        if (c == null || !c.isConnected) {
+            toast("连接已断开，正在重连，请稍后再发一次")
+            connect()
+            return
+        }
         Thread {
             try {
                 val json = JSONObject().apply {
