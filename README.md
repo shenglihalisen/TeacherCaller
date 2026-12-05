@@ -1,3 +1,8 @@
+> ⚠️ **本仓库已归档，不再维护。** 喊人系统的三个项目已用 `git subtree` 合并到统一仓库 **[shenglihalisen/caller-suite](https://github.com/shenglihalisen/caller-suite)**（公开）。本仓库对应新仓库的 `teacher/` 目录（教师发话端）。后续更新、Issue 与 PR 请前往新仓库；本仓库仅只读保留历史与 Release，供旧版本参考。
+
+> ⚠️ **ARCHIVED — no longer maintained.** Merged via `git subtree` into **[shenglihalisen/caller-suite](https://github.com/shenglihalisen/caller-suite)** (see `teacher/`). Please use the new repo for updates, issues and pull requests.
+
+---
 # 教师喊人 / Teacher Caller
 
 教师端发话工具，向 MQTT 服务器发送喊人消息，配合 [ClassIsland.MqttCaller](https://github.com/shenglihalisen/ClassIsland.MqttCaller) 插件使用。提供网页版和原生安卓版。
